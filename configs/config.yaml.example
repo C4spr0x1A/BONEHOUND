@@ -1,0 +1,105 @@
+# BONEHOUND Configuration File
+# Copy to ~/.bonehound/config.yaml
+
+# Engine Configuration
+engine:
+  worker_count: 20
+  queue_size: 100
+  default_timeout: 30s
+  max_retries: 3
+  backoff_base: 100ms
+  backoff_max: 10s
+  jitter_percent: 0.2
+
+# Cache Configuration
+cache:
+  enabled: true
+  database_path: ~/.bonehound/cache.db
+  default_ttl: 24h
+  max_entries: 10000
+  cleanup_interval: 1h
+
+# Vault Configuration
+vault:
+  key_file: ~/.bonehound/vault.key
+  credential_file: ~/.bonehound/vault.db
+  auto_lock_minutes: 15
+
+# Rate Limit Overrides (per provider)
+rate_limits:
+  virustotal:
+    requests_per_minute: 4
+    burst_size: 1
+  hybrid-analysis:
+    requests_per_minute: 10
+    burst_size: 2
+  alienvault:
+    requests_per_minute: 20
+    burst_size: 5
+
+# Output Configuration
+output:
+  default_format: table
+  colors: true
+  verbose: false
+  json_indent: 2
+
+# Provider Configuration
+providers:
+  virustotal:
+    enabled: true
+    timeout: 30s
+  hybrid-analysis:
+    enabled: true
+    timeout: 60s
+  alienvault:
+    enabled: true
+    timeout: 30s
+  urlhaus:
+    enabled: true
+    timeout: 15s
+  malshare:
+    enabled: true
+    timeout: 30s
+  polyswarm:
+    enabled: false
+    timeout: 30s
+  malpedia:
+    enabled: true
+    timeout: 30s
+  triage:
+    enabled: true
+    timeout: 60s
+  bazaar:
+    enabled: true
+    timeout: 15s
+  threatfox:
+    enabled: true
+    timeout: 15s
+  nist:
+    enabled: true
+    timeout: 30s
+  vulncheck:
+    enabled: true
+    timeout: 30s
+
+# Logging Configuration
+logging:
+  level: info
+  file: ~/.bonehound/bonehound.log
+  max_size_mb: 10
+  max_backups: 3
+  max_age_days: 30
+
+# gRPC Server Configuration (if using server mode)
+server:
+  host: 0.0.0.0
+  port: 50051
+  tls_enabled: false
+  tls_cert: ""
+  tls_key: ""
+
+# Playbook Configuration
+playbooks:
+  directory: ~/.bonehound/playbooks
+  auto_reload: true

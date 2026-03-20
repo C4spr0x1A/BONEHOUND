@@ -1,0 +1,55 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Build output
+bonehound
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test files
+*.test
+*.out
+coverage.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Dependencies
+vendor/
+
+# Documentation
+docs/
+*.md
+!README.md
+
+# Examples and configs
+configs/*.example
+playbooks/*.example
+
+# Development
+tmp/
+temp/
+*.log
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+
+# Secrets (should never be in repo anyway)
+*.key
+*.pem
+.env

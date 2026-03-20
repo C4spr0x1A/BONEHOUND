@@ -1,0 +1,105 @@
+version: '3.8'
+
+services:
+  bonehound:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bonehound
+    restart: unless-stopped
+    
+    # Environment variables
+    environment:
+      - BONEHOUND_VAULT=/data/vault
+      - BONEHOUND_CACHE=/data/cache.db
+      - BONEHOUND_CONFIG=/data/config.yaml
+      - BONEHOUND_WORKERS=20
+      - BONEHOUND_TIMEOUT=30s
+      
+      # MISP Integration (optional)
+      - MISP_URL=${MISP_URL:-}
+      - MISP_API_KEY=${MISP_API_KEY:-}
+      
+      # API Keys (set via environment or vault)
+      - VT_API_KEY=${VT_API_KEY:-}
+      - HA_API_KEY=${HA_API_KEY:-}
+      - OTX_API_KEY=${OTX_API_KEY:-}
+    
+    # Volumes for persistent data
+    volumes:
+      - bonehound-data:/data
+      - bonehound-rules:/app/yara/rules
+      - ./configs/config.yaml:/data/config.yaml:ro
+      - ./playbooks:/data/playbooks:ro
+    
+    # Network mode
+    network_mode: bridge
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    
+    # Logging
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    
+    # Read-only root filesystem (optional, for enhanced security)
+    # read_only: true
+    
+    # Temporary filesystems needed for operation
+    # tmpfs:
+    #   - /tmp:size=100M
+
+  # Optional: Redis for distributed caching
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: bonehound-redis
+  #   restart: unless-stopped
+  #   volumes:
+  #     - bonehound-redis:/data
+  #   command: redis-server --appendonly yes
+  #   networks:
+  #     - bonehound-net
+
+  # Optional: PostgreSQL for persistent storage
+  # postgres:
+  #   image: postgres:15-alpine
+  #   container_name: bonehound-postgres
+  #   restart: unless-stopped
+  #   environment:
+  #     - POSTGRES_USER=bonehound
+  #     - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
+  #     - POSTGRES_DB=bonehound
+  #   volumes:
+  #     - bonehound-postgres:/var/lib/postgresql/data
+  #   networks:
+  #     - bonehound-net
+
+# Named volumes
+volumes:
+  bonehound-data:
+    driver: local
+  bonehound-rules:
+    driver: local
+  # bonehound-redis:
+  #   driver: local
+  # bonehound-postgres:
+  #   driver: local
+
+# Networks
+networks:
+  bonehound-net:
+    driver: bridge

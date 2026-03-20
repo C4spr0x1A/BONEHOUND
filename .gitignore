@@ -1,0 +1,63 @@
+# Build artifacts
+bonehound
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.bin
+
+# Test binary
+*.test
+
+# Output from go coverage
+*.out
+
+# Vault and credentials (NEVER commit these)
+~/.bonehound/vault.key
+~/.bonehound/vault.db
+.bonehound/vault.key
+.bonehound/vault.db
+vault.key
+vault.db
+
+# Cache
+~/.bonehound/cache.db
+.bonehound/cache.db
+cache.db
+
+# Alerts database
+~/.bonehound/alerts.db
+.bonehound/alerts.db
+alerts.db
+
+# Configuration with secrets
+configs/*.yaml
+!configs/example.yaml
+*.env
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test files
+test_samples/
+malware_samples/
+*.pcap
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+tmp/
+temp/
+*.tmp

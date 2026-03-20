@@ -1,0 +1,81 @@
+# Auto-Triage Playbook
+# Automatically query multiple providers and generate reports for suspicious files
+
+name: auto-triage
+version: "1.0"
+description: Automatic triage for unknown file hashes with conditional sandbox submission
+
+variables:
+  confidence_threshold: 70
+  sandbox_threshold: 40
+  report_format: markdown
+
+steps:
+  # Step 1: Query intelligence providers
+  - name: query_intelligence
+    action: query
+    target: "{{ query_type }}"
+    params:
+      providers: virustotal,hybrid-analysis,alienvault,urlhaus,bazaar
+      timeout: 60s
+    output_var: query_result
+
+  # Step 2: Evaluate threat level
+  - name: evaluate_threat
+    action: evaluate
+    condition: "{{ query_result.aggregated_score }} >= {{ confidence_threshold }}"
+    on_error: continue
+    output_var: evaluate_threat
+
+  # Step 3: If suspicious but not confirmed, submit to sandbox
+  - name: submit_to_sandbox
+    action: submit
+    target: hybrid-analysis
+    condition: |
+      {{ query_result.aggregated_score }} >= {{ sandbox_threshold }} and
+      {{ query_result.aggregated_score }} < {{ confidence_threshold }}
+    params:
+      environment: windows10-64
+      timeout: 300s
+    output_var: sandbox_result
+    on_error: continue
+
+  # Step 4: Generate threat report if malicious
+  - name: generate_report
+    action: report
+    target: "{{ report_format }}"
+    condition: "{{ evaluate_threat.result }} == true"
+    params:
+      format: "{{ report_format }}"
+      include_iocs: true
+      include_yara: true
+      include_screenshots: false
+    output_file: "reports/threat_{{ query_result.object_id }}.{{ report_format }}"
+
+  # Step 5: Export IOCs in STIX format
+  - name: export_iocs
+    action: export
+    target: stix
+    condition: "{{ evaluate_threat.result }} == true"
+    params:
+      format: stix-2.1
+      include_metadata: true
+    output_file: "iocs/iocs_{{ query_result.object_id }}.json"
+
+  # Step 6: Update cache with results
+  - name: cache_results
+    action: cache
+    target: store
+    params:
+      ttl: 7d
+      include_raw_responses: false
+
+  # Step 7: Send notification if configured
+  - name: send_notification
+    action: notify
+    target: webhook
+    condition: "{{ evaluate_threat.result }} == true"
+    params:
+      webhook_url: "{{ notification_webhook }}"
+      include_summary: true
+    on_error: ignore
