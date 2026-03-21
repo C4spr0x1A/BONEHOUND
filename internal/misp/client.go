@@ -176,12 +176,29 @@ func (c *Client) SearchEvents(ctx context.Context, params SearchParams) ([]MISPE
 	}
 
 	events := make([]MISPEvent, 0)
-	if eventData, ok := result["response"].([]interface{}); ok {
-		for _, e := range eventData {
-			if eventMap, ok := e.(map[string]interface{}); ok {
-				if event, err := c.mapToEvent(eventMap); err == nil {
+	// MISP returns: {"response": [{"Event": {...}}, {"Event": {...}}, ...]}
+	resp, ok := result["response"]
+	if !ok {
+		return events, nil
+	}
+	switch v := resp.(type) {
+	case []interface{}:
+		for _, e := range v {
+			if item, ok := e.(map[string]interface{}); ok {
+				eventData, ok := item["Event"].(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if event, err := c.mapToEvent(eventData); err == nil {
 					events = append(events, *event)
 				}
+			}
+		}
+	case map[string]interface{}:
+		// Single event: {"response": {"Event": {...}}}
+		if eventData, ok := v["Event"].(map[string]interface{}); ok {
+			if event, err := c.mapToEvent(eventData); err == nil {
+				events = append(events, *event)
 			}
 		}
 	}
@@ -309,9 +326,22 @@ func (c *Client) Sync(ctx context.Context, config SyncConfig, localIOCs []LocalI
 		}
 	}
 
-	if config.Direction == "push" || config.Direction == "bidirectional" {
-		// Push to MISP (simplified - would need event creation logic)
-		result.Pushed = len(localIOCs)
+	if config.Direction == "push" || config.Direction == "bidirectional" && len(localIOCs) > 0 {
+		event, err := c.AddEvent(ctx, MISPEvent{
+			Info:        "BONEHOUND sync " + time.Now().Format(time.RFC3339),
+			ThreatLevel: "2",
+		})
+		if err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("create event: %v", err))
+		} else {
+			for _, ioc := range localIOCs {
+				if _, err := c.PushIOC(ctx, event.ID, ioc.Type, ioc.Value, ioc.Category); err != nil {
+					result.Errors = append(result.Errors, fmt.Sprintf("push %s: %v", ioc.Value, err))
+				} else {
+					result.Pushed++
+				}
+			}
+		}
 	}
 
 	return result, nil
@@ -401,6 +431,27 @@ type GalaxyQuery struct {
 
 // SearchGalaxy searches MISP galaxies
 func (c *Client) SearchGalaxy(ctx context.Context, query GalaxyQuery) ([]MISPCluster, error) {
-	// Simplified implementation
-	return []MISPCluster{}, nil
+	req, err := c.newRequest(ctx, "POST", "/galaxies/restSearch", query)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]interface{}
+	if err := c.doRequest(req, &result); err != nil {
+		return nil, err
+	}
+	clusters := make([]MISPCluster, 0)
+	if resp, ok := result["response"].([]interface{}); ok {
+		for _, item := range resp {
+			if m, ok := item.(map[string]interface{}); ok {
+				if gc, ok := m["GalaxyCluster"].(map[string]interface{}); ok {
+					jsonData, _ := json.Marshal(gc)
+					var cluster MISPCluster
+					if json.Unmarshal(jsonData, &cluster) == nil {
+						clusters = append(clusters, cluster)
+					}
+				}
+			}
+		}
+	}
+	return clusters, nil
 }

@@ -7,21 +7,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/c4spr0x1a/bonehound/internal/cache"
 	"github.com/c4spr0x1a/bonehound/internal/providers"
+	"github.com/c4spr0x1a/bonehound/internal/ratelimit"
 	"github.com/c4spr0x1a/bonehound/internal/schema"
 	"golang.org/x/sync/errgroup"
 )
 
 // WorkerPool manages concurrent provider queries
 type WorkerPool struct {
-	workers    int
-	queue      chan *workItem
-	results    chan *providers.QueryResult
-	wg         sync.WaitGroup
-	ctx        context.Context
-	cancel     context.CancelFunc
-	providers  map[string]providers.Provider
-	mu         sync.RWMutex
+	workers     int
+	queue       chan *workItem
+	results     chan *providers.QueryResult
+	wg          sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	providers   map[string]providers.Provider
+	mu          sync.RWMutex
+	cache       *cache.Cache
+	cachePolicy string
+	rateLimiter *ratelimit.RateLimiter
+	shutdownMu  sync.Mutex
+	shutdown    bool
 }
 
 type workItem struct {
@@ -32,13 +39,16 @@ type workItem struct {
 
 // Config holds engine configuration
 type Config struct {
-	WorkerCount     int           `json:"worker_count"`
-	QueueSize       int           `json:"queue_size"`
-	DefaultTimeout  time.Duration `json:"default_timeout"`
-	MaxRetries      int           `json:"max_retries"`
-	BackoffBase     time.Duration `json:"backoff_base"`
-	BackoffMax      time.Duration `json:"backoff_max"`
-	JitterPercent   float64       `json:"jitter_percent"`
+	WorkerCount   int               `json:"worker_count"`
+	QueueSize     int               `json:"queue_size"`
+	DefaultTimeout time.Duration    `json:"default_timeout"`
+	MaxRetries    int               `json:"max_retries"`
+	BackoffBase   time.Duration     `json:"backoff_base"`
+	BackoffMax    time.Duration     `json:"backoff_max"`
+	JitterPercent float64           `json:"jitter_percent"`
+	Cache         *cache.Cache      `json:"-"`
+	CachePolicy   string            `json:"cache_policy"`
+	RateLimiter   *ratelimit.RateLimiter `json:"-"`
 }
 
 // DefaultConfig returns sensible defaults
@@ -62,13 +72,23 @@ func NewWorkerPool(ctx context.Context, cfg *Config) *WorkerPool {
 
 	poolCtx, cancel := context.WithCancel(ctx)
 
+	rl := cfg.RateLimiter
+	if rl == nil {
+		rl = ratelimit.NewRateLimiter()
+	}
 	wp := &WorkerPool{
-		workers:   cfg.WorkerCount,
-		queue:     make(chan *workItem, cfg.QueueSize),
-		results:   make(chan *providers.QueryResult, cfg.QueueSize),
-		providers: make(map[string]providers.Provider),
-		ctx:       poolCtx,
-		cancel:    cancel,
+		workers:     cfg.WorkerCount,
+		queue:       make(chan *workItem, cfg.QueueSize),
+		results:     make(chan *providers.QueryResult, cfg.QueueSize),
+		providers:   make(map[string]providers.Provider),
+		ctx:         poolCtx,
+		cancel:      cancel,
+		cache:       cfg.Cache,
+		cachePolicy: cfg.CachePolicy,
+		rateLimiter: rl,
+	}
+	if wp.cachePolicy == "" {
+		wp.cachePolicy = "conditional"
 	}
 
 	wp.startWorkers()
@@ -212,16 +232,42 @@ func (wp *WorkerPool) QueryAll(req *providers.QueryRequest) map[string]*provider
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
+	cachePolicy := req.CachePolicy
+	if cachePolicy == "" {
+		cachePolicy = wp.cachePolicy
+	}
+
 	for _, providerID := range providerIDs {
 		wg.Add(1)
 		go func(pid string) {
 			defer wg.Done()
-			
+
+			// Check cache first
+			if wp.cache != nil && cachePolicy != "never" {
+				cacheKey := cache.GenerateKey(pid, req.QueryType, req.QueryValue)
+				if cached, err := wp.cache.GetQueryResult(cacheKey); err == nil && cached != nil {
+					mu.Lock()
+					cached.Provider = pid
+					cached.Request = req
+					results[pid] = cached
+					mu.Unlock()
+					return
+				}
+			}
+
+			wp.mu.RLock()
+			provider := wp.providers[pid]
+			wp.mu.RUnlock()
+
+			// Rate limit: wait for token before querying
+			if wp.rateLimiter != nil {
+				wp.rateLimiter.WaitForToken(pid, req.Timeout)
+			}
+
 			ctx, cancel := context.WithTimeout(wp.ctx, req.Timeout)
 			defer cancel()
 
 			startTime := time.Now()
-			provider, _ := wp.providers[pid]
 			result, err := provider.Query(ctx, req)
 
 			mu.Lock()
@@ -241,6 +287,13 @@ func (wp *WorkerPool) QueryAll(req *providers.QueryRequest) map[string]*provider
 			}
 
 			results[pid] = result
+
+			// Store in cache on success
+			if wp.cache != nil && result.Error == nil && result.Object != nil {
+				if cachePolicy == "always" || cachePolicy == "conditional" {
+					_ = wp.cache.SetQueryResult(result, 24*time.Hour)
+				}
+			}
 		}(providerID)
 	}
 
@@ -250,8 +303,17 @@ func (wp *WorkerPool) QueryAll(req *providers.QueryRequest) map[string]*provider
 
 // Shutdown gracefully stops the worker pool
 func (wp *WorkerPool) Shutdown() {
+	wp.shutdownMu.Lock()
+	if wp.shutdown {
+		wp.shutdownMu.Unlock()
+		return
+	}
+	wp.shutdown = true
+	wp.shutdownMu.Unlock()
+
 	wp.cancel()
 	wp.wg.Wait()
+	// Workers have exited; safe to close channels
 	close(wp.queue)
 	close(wp.results)
 }

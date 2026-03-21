@@ -137,9 +137,12 @@ func NewManager(config *AlertConfig) (*Manager, error) {
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
 
-	// Load stats from database
+	// Load stats and rules from database
 	if err := m.loadStats(); err != nil {
 		return nil, fmt.Errorf("failed to load stats: %w", err)
+	}
+	if err := m.loadRules(); err != nil {
+		return nil, fmt.Errorf("failed to load rules: %w", err)
 	}
 
 	// Start alert processor
@@ -155,7 +158,7 @@ func (m *Manager) initDB() error {
 		return err
 	}
 
-	// Create alerts table
+	// Create alerts and alert_rules tables
 	schema := `
 	CREATE TABLE IF NOT EXISTS alerts (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +175,17 @@ func (m *Manager) initDB() error {
 		acknowledged INTEGER DEFAULT 0,
 		acknowledged_by TEXT,
 		acknowledged_at TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS alert_rules (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		description TEXT,
+		enabled INTEGER DEFAULT 1,
+		conditions TEXT,
+		actions TEXT,
+		throttle INTEGER DEFAULT 300,
+		last_triggered TIMESTAMP
 	);
 	
 	CREATE INDEX IF NOT EXISTS idx_level ON alerts(level);
@@ -224,7 +238,56 @@ func (m *Manager) loadStats() error {
 	return nil
 }
 
-// AddRule adds an alert rule
+// loadRules loads alert rules from database
+func (m *Manager) loadRules() error {
+	rows, err := m.db.Query("SELECT id, name, description, enabled, conditions, actions, throttle, last_triggered FROM alert_rules")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rules = make([]*AlertRule, 0)
+
+	for rows.Next() {
+		var r AlertRule
+		var condJSON, actJSON string
+		var enabled int
+		var lastTriggered sql.NullTime
+
+		if err := rows.Scan(&r.ID, &r.Name, &r.Description, &enabled, &condJSON, &actJSON, &r.Throttle, &lastTriggered); err != nil {
+			continue
+		}
+		r.Enabled = enabled == 1
+		if lastTriggered.Valid {
+			r.LastTriggered = lastTriggered.Time
+		}
+		json.Unmarshal([]byte(condJSON), &r.Conditions)
+		json.Unmarshal([]byte(actJSON), &r.Actions)
+		m.rules = append(m.rules, &r)
+	}
+	return rows.Err()
+}
+
+// persistRule saves a rule to database
+func (m *Manager) persistRule(rule *AlertRule) error {
+	condJSON, _ := json.Marshal(rule.Conditions)
+	actJSON, _ := json.Marshal(rule.Actions)
+	enabled := 0
+	if rule.Enabled {
+		enabled = 1
+	}
+	_, err := m.db.Exec(
+		`INSERT OR REPLACE INTO alert_rules (id, name, description, enabled, conditions, actions, throttle, last_triggered)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		rule.ID, rule.Name, rule.Description, enabled, string(condJSON), string(actJSON),
+		rule.Throttle, rule.LastTriggered,
+	)
+	return err
+}
+
+// AddRule adds an alert rule and persists to database
 func (m *Manager) AddRule(rule *AlertRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -236,10 +299,19 @@ func (m *Manager) AddRule(rule *AlertRule) error {
 	}
 
 	m.rules = append(m.rules, rule)
-	return nil
+	return m.persistRule(rule)
 }
 
-// RemoveRule removes an alert rule
+// GetRules returns all alert rules
+func (m *Manager) GetRules() []*AlertRule {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rules := make([]*AlertRule, len(m.rules))
+	copy(rules, m.rules)
+	return rules
+}
+
+// RemoveRule removes an alert rule from memory and database
 func (m *Manager) RemoveRule(ruleID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -247,7 +319,8 @@ func (m *Manager) RemoveRule(ruleID string) error {
 	for i, r := range m.rules {
 		if r.ID == ruleID {
 			m.rules = append(m.rules[:i], m.rules[i+1:]...)
-			return nil
+			_, err := m.db.Exec("DELETE FROM alert_rules WHERE id = ?", ruleID)
+			return err
 		}
 	}
 	return fmt.Errorf("rule not found: %s", ruleID)
@@ -270,7 +343,7 @@ func (m *Manager) setRuleEnabled(ruleID string, enabled bool) error {
 	for _, r := range m.rules {
 		if r.ID == ruleID {
 			r.Enabled = enabled
-			return nil
+			return m.persistRule(r)
 		}
 	}
 	return fmt.Errorf("rule not found: %s", ruleID)

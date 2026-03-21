@@ -4,6 +4,7 @@ package enrich
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -393,49 +394,37 @@ func (e *Enricher) GetGraph(rootID string) (*EnrichmentGraph, error) {
 
 // ExportGraphML exports the graph in GraphML format
 func (e *Enricher) ExportGraphML(graph *EnrichmentGraph) string {
-	var sb fmt.Stringer = &stringBuilder{}
-	sb.(*stringBuilder).WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-	sb.(*stringBuilder).WriteString("<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">\n")
-	sb.(*stringBuilder).WriteString("  <graph id=\"enrichment\" edgedefault=\"directed\">\n")
+	var sb strings.Builder
+
+	sb.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.WriteString("<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">\n")
+	sb.WriteString("  <graph id=\"enrichment\" edgedefault=\"directed\">\n")
 
 	// Write nodes
 	for id, ioc := range graph.IOCs {
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("    <node id=\"%s\">\n", id))
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("      <data key=\"type\">%s</data>\n", ioc.Type))
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("      <data key=\"value\">%s</data>\n", ioc.Value))
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("      <data key=\"confidence\">%.1f</data>\n", ioc.Confidence))
-		sb.(*stringBuilder).WriteString("    </node>\n")
+		sb.WriteString(fmt.Sprintf("    <node id=\"%s\">\n", id))
+		sb.WriteString(fmt.Sprintf("      <data key=\"type\">%s</data>\n", ioc.Type))
+		sb.WriteString(fmt.Sprintf("      <data key=\"value\">%s</data>\n", ioc.Value))
+		sb.WriteString(fmt.Sprintf("      <data key=\"confidence\">%.1f</data>\n", ioc.Confidence))
+		sb.WriteString("    </node>\n")
 	}
 
 	// Write edges
 	for id, rel := range graph.Relationships {
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("    <edge id=\"%s\" source=\"%s\" target=\"%s\">\n", id, rel.SourceID, rel.TargetID))
-		sb.(*stringBuilder).WriteString(fmt.Sprintf("      <data key=\"type\">%s</data>\n", rel.Type))
-		sb.(*stringBuilder).WriteString("    </edge>\n")
+		sb.WriteString(fmt.Sprintf("    <edge id=\"%s\" source=\"%s\" target=\"%s\">\n", id, rel.SourceID, rel.TargetID))
+		sb.WriteString(fmt.Sprintf("      <data key=\"type\">%s</data>\n", rel.Type))
+		sb.WriteString("    </edge>\n")
 	}
 
-	sb.(*stringBuilder).WriteString("  </graph>\n")
-	sb.(*stringBuilder).WriteString("</graphml>\n")
+	sb.WriteString("  </graph>\n")
+	sb.WriteString("</graphml>\n")
 
-	return sb.(*stringBuilder).String()
+	return sb.String()
 }
 
 // Helper functions
 func generateID(prefix string) string {
 	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-}
-
-type stringBuilder struct {
-	str string
-}
-
-func (sb *stringBuilder) WriteString(s string) (int, error) {
-	sb.str += s
-	return len(s), nil
-}
-
-func (sb *stringBuilder) String() string {
-	return sb.str
 }
 
 // MarshalJSON implements json.Marshaler for EnrichmentResult

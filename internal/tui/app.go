@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/c4spr0x1a/bonehound/internal/cache"
 	"github.com/c4spr0x1a/bonehound/internal/engine"
 	"github.com/c4spr0x1a/bonehound/internal/providers"
 	"github.com/c4spr0x1a/bonehound/internal/ratelimit"
@@ -326,16 +329,30 @@ func (a *App) executeQuery() {
 	a.resultsView.SetText("[yellow]Querying providers...[-]\n\nPlease wait.\n\nThis may take up to 30 seconds.")
 	a.pages.SwitchToPage("results")
 
-	// Execute real query in background
-	go func() {
-		ctx := context.Background()
+		// Execute real query in background
+		go func() {
+			ctx := context.Background()
 
-		// Initialize worker pool
-		wp := engine.NewWorkerPool(ctx, engine.DefaultConfig())
-		defer wp.Shutdown()
+			// Initialize worker pool with cache and rate limiter
+			cfg := engine.DefaultConfig()
+			rl := ratelimit.NewRateLimiter()
+			cfg.RateLimiter = rl
+			home, _ := os.UserHomeDir()
+			cacheCfg := &cache.CacheConfig{
+				DatabasePath:    filepath.Join(home, ".bonehound", "cache.db"),
+				DefaultTTL:      24 * time.Hour,
+				MaxEntries:      10000,
+				CleanupInterval: 1 * time.Hour,
+				Enabled:         true,
+			}
+			if c, err := cache.NewCache(cacheCfg); err == nil {
+				cfg.Cache = c
+				cfg.CachePolicy = "conditional"
+			}
+			wp := engine.NewWorkerPool(ctx, cfg)
+			defer wp.Shutdown()
 
 		// Register configured providers
-		rl := ratelimit.NewRateLimiter()
 		providerCount := 0
 
 		if a.vault != nil {
@@ -377,10 +394,11 @@ Press [yellow]Esc[-] to return to menu.`)
 
 		// Build query request
 		req := &providers.QueryRequest{
-			QueryType:  queryType,
-			QueryValue: queryValue,
-			Timeout:    30 * time.Second,
-			Priority:   1,
+			QueryType:   queryType,
+			QueryValue:  queryValue,
+			Timeout:     30 * time.Second,
+			Priority:    1,
+			CachePolicy: "conditional",
 		}
 
 		// Execute query
@@ -591,10 +609,23 @@ func (a *App) showRawJSON() {
 
 	// Re-execute query and show raw JSON
 	ctx := context.Background()
-	wp := engine.NewWorkerPool(ctx, engine.DefaultConfig())
-	defer wp.Shutdown()
-
+	cfg := engine.DefaultConfig()
 	rl := ratelimit.NewRateLimiter()
+	cfg.RateLimiter = rl
+	home, _ := os.UserHomeDir()
+	cacheCfg := &cache.CacheConfig{
+		DatabasePath:    filepath.Join(home, ".bonehound", "cache.db"),
+		DefaultTTL:      24 * time.Hour,
+		MaxEntries:      10000,
+		CleanupInterval: 1 * time.Hour,
+		Enabled:         true,
+	}
+	if c, err := cache.NewCache(cacheCfg); err == nil {
+		cfg.Cache = c
+		cfg.CachePolicy = "conditional"
+	}
+	wp := engine.NewWorkerPool(ctx, cfg)
+	defer wp.Shutdown()
 	providerCount := 0
 
 	if a.vault != nil {
@@ -614,10 +645,11 @@ func (a *App) showRawJSON() {
 	}
 
 	req := &providers.QueryRequest{
-		QueryType:  a.lastQueryType,
-		QueryValue: a.lastQueryValue,
-		Timeout:    30 * time.Second,
-		Priority:   1,
+		QueryType:   a.lastQueryType,
+		QueryValue:  a.lastQueryValue,
+		Timeout:     30 * time.Second,
+		Priority:    1,
+		CachePolicy: "conditional",
 	}
 
 	results := wp.QueryAll(req)

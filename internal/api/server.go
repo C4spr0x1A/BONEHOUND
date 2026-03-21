@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/c4spr0x1a/bonehound/internal/attack"
+	"github.com/c4spr0x1a/bonehound/internal/cache"
 	"github.com/c4spr0x1a/bonehound/internal/engine"
 	"github.com/c4spr0x1a/bonehound/internal/enrich"
 	"github.com/c4spr0x1a/bonehound/internal/providers"
@@ -401,12 +404,26 @@ func (s *Server) executeQuery(queryType, queryValue string, providerFilter []str
 		timeout = 30
 	}
 
-	// Initialize worker pool
-	wp := engine.NewWorkerPool(ctx, engine.DefaultConfig())
+	// Initialize worker pool with cache and rate limiter
+	cfg := engine.DefaultConfig()
+	rl := ratelimit.NewRateLimiter()
+	cfg.RateLimiter = rl
+	home, _ := os.UserHomeDir()
+	cacheCfg := &cache.CacheConfig{
+		DatabasePath:    filepath.Join(home, ".bonehound", "cache.db"),
+		DefaultTTL:      24 * time.Hour,
+		MaxEntries:      10000,
+		CleanupInterval: 1 * time.Hour,
+		Enabled:         true,
+	}
+	if c, err := cache.NewCache(cacheCfg); err == nil {
+		cfg.Cache = c
+		cfg.CachePolicy = "conditional"
+	}
+	wp := engine.NewWorkerPool(ctx, cfg)
 	defer wp.Shutdown()
 
 	// Register configured providers
-	rl := ratelimit.NewRateLimiter()
 	providerCount := 0
 
 	providerNames := s.vault.ListCredentials()
@@ -443,10 +460,11 @@ func (s *Server) executeQuery(queryType, queryValue string, providerFilter []str
 
 	// Build query request
 	req := &providers.QueryRequest{
-		QueryType:  queryType,
-		QueryValue: queryValue,
-		Timeout:    time.Duration(timeout) * time.Second,
-		Priority:   1,
+		QueryType:   queryType,
+		QueryValue:  queryValue,
+		Timeout:     time.Duration(timeout) * time.Second,
+		Priority:    1,
+		CachePolicy: "conditional",
 	}
 
 	// Execute query
@@ -874,15 +892,57 @@ func LoggingMiddleware() Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			next.ServeHTTP(w, r)
-			// Log would go here in production
-			_ = start
+			fmt.Printf("[API] %s %s %s %v\n", r.Method, r.URL.Path, r.RemoteAddr, time.Since(start))
 		})
 	}
 }
 
-// RateLimitMiddleware creates rate limiting middleware
+// RateLimitMiddleware creates rate limiting middleware (per-IP token bucket)
 func RateLimitMiddleware(requestsPerMinute int) Middleware {
+	type bucket struct {
+		tokens     float64
+		lastRefill time.Time
+	}
+	buckets := make(map[string]*bucket)
+	var mu sync.Mutex
+	refillRate := float64(requestsPerMinute) / 60.0
+	maxTokens := float64(requestsPerMinute) / 6 // 10-second burst
+
 	return func(next http.Handler) http.Handler {
-		return next
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := r.RemoteAddr
+			if idx := strings.Index(ip, ":"); idx >= 0 {
+				ip = ip[:idx]
+			}
+
+			mu.Lock()
+			b, ok := buckets[ip]
+			if !ok {
+				b = &bucket{tokens: maxTokens, lastRefill: time.Now()}
+				buckets[ip] = b
+			}
+			elapsed := time.Since(b.lastRefill).Seconds()
+			b.tokens += elapsed * refillRate
+			if b.tokens > maxTokens {
+				b.tokens = maxTokens
+			}
+			b.lastRefill = time.Now()
+
+			if b.tokens < 1 {
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				json.NewEncoder(w).Encode(Response{
+					Success:   false,
+					Error:     "rate limit exceeded",
+					Timestamp: time.Now().UTC(),
+				})
+				return
+			}
+			b.tokens--
+			mu.Unlock()
+
+			next.ServeHTTP(w, r)
+		})
 	}
 }
